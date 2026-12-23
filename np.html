@@ -174,6 +174,16 @@ input[type=range]::-moz-range-thumb{width:11px;height:20px;border-radius:0;backg
   border-color:var(--shadow) var(--white) var(--white) var(--shadow);
   font-family:"Courier New",monospace;font-size:10px;line-height:1.35;white-space:pre-wrap;}
 .auto-log div{border-bottom:1px dotted #c0c0c0;padding:1px 0;}
+
+/* Win95 input стили для чекбокса/числа */
+input[type=checkbox]{margin:0 3px 0 0;vertical-align:middle;accent-color:#000080;}
+input[type=number]{
+  font-family:"Courier New",monospace;font-size:11px;
+  background:#fff;border:2px solid;
+  border-color:var(--shadow) var(--white) var(--white) var(--shadow);
+  box-shadow:inset 1px 1px 0 var(--dark);
+  padding:1px 4px;height:20px;
+}
 </style>
 </head>
 <body>
@@ -284,7 +294,7 @@ input[type=range]::-moz-range-thumb{width:11px;height:20px;border-radius:0;backg
       <div class="oscwrap"><canvas id="lossCv" width="1200" height="62"></canvas></div>
     </fieldset>
 
-    <!-- Ручные контролы (скрываются в авто-режиме) -->
+    <!-- Ручные контролы -->
     <div class="ctrlarea" id="manualCtrlArea">
       <fieldset>
         <legend>Архитектура сети</legend>
@@ -353,7 +363,7 @@ input[type=range]::-moz-range-thumb{width:11px;height:20px;border-radius:0;backg
       </div>
     </div>
 
-    <!-- Авто-режим (показывается вместо ручных контролов) -->
+    <!-- Авто-режим -->
     <fieldset id="autoCtrlArea" class="hidden">
       <legend>Автоподгон параметров (Auto-Tuner 95)</legend>
 
@@ -379,9 +389,21 @@ input[type=range]::-moz-range-thumb{width:11px;height:20px;border-radius:0;backg
             <span class="progress-text" id="autoProgressText">0 / 100 000 (0%)</span>
           </div>
 
+          <!-- Настройка FPS-guard -->
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+                      background:#fff;padding:4px 6px;border:2px solid;
+                      border-color:var(--shadow) var(--white) var(--white) var(--shadow);">
+            <label style="display:inline-flex;align-items:center;cursor:pointer;font-size:10.5px;">
+              <input type="checkbox" id="autoFpsGuardChk" checked> FPS-guard
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;">
+              порог: <input type="number" id="autoFpsThresh" min="5" max="60" value="15"> fps
+            </label>
+          </div>
+
           <div style="font-size:10px;color:#303030;margin-top:6px;line-height:1.35;">
             Авто: progressive growing (32→64→96→128), затухание LR при плато,
-            FPS-guard, ранняя остановка и LR-зонд.
+            ранняя остановка и LR-зонд. FPS-guard регулирует SPF/batch при просадке FPS.
           </div>
         </div>
 
@@ -511,6 +533,8 @@ const autoLrV     = document.getElementById('autoLrV');
 const autoSpfV    = document.getElementById('autoSpfV');
 const autoFpsV    = document.getElementById('autoFpsV');
 const autoLog     = document.getElementById('autoLog');
+const autoFpsGuardChk = document.getElementById('autoFpsGuardChk');
+const autoFpsThresh   = document.getElementById('autoFpsThresh');
 
 const tip = document.getElementById('tip');
 
@@ -624,8 +648,13 @@ let autoLastImproveStep = 0;
 let autoLastCheckStep = 0;
 let autoLastTick = 0;
 let autoLowFpsCount = 0;
+let autoLastFpsAction = 0;
 let autoCompleted = false;
 let autoLogs = [];
+
+/* FPS guard settings */
+let autoFpsGuardEnabled = true;
+let autoFpsThreshold = 15;
 
 function pushAutoLog(msg){
   autoLogs.unshift(`[${steps.toLocaleString('ru-RU')}] ${msg}`);
@@ -1605,6 +1634,7 @@ function resetAutoRun(logMsg){
   autoLastImproveStep = 0;
   autoLastCheckStep = 0;
   autoLowFpsCount = 0;
+  autoLastFpsAction = 0;
   autoStage = 0;
 
   initNetwork(AUTO_STAGES[0].h, false);
@@ -1660,7 +1690,6 @@ function evalQuickLoss(samples){
 
 function runLRProbe(){
   if (!autoMode) return;
-  const wasRunning = running;
   running = false;
   statusText.textContent = 'LR-зонд: тестирую 4 кандидата…';
   autoLogs.unshift('— LR-зонд запущен —');
@@ -1731,19 +1760,23 @@ function autoTick(t){
 
   if (!running || autoCompleted){ updateAutoUI(fps); return; }
 
-  /* FPS guard */
-  if (fps > 0 && fps < 22){
+  /* FPS guard — настраиваемый, с выключателем и кулдауном */
+  if (autoFpsGuardEnabled && fps > 0 && fps < autoFpsThreshold){
     autoLowFpsCount++;
     if (autoLowFpsCount >= 3){
       autoLowFpsCount = 0;
-      if (stepsPerFrame > 4){
-        stepsPerFrame = Math.max(4, Math.floor(stepsPerFrame * 0.75));
-        spfSlider.value = stepsPerFrame; spfVal.textContent = stepsPerFrame;
-        pushAutoLog(`FPS ${fps.toFixed(0)} < 22 → SPF снижен до ${stepsPerFrame}`);
-      } else if (batch > 8){
-        batch = Math.max(8, batch >> 1);
-        bSlider.value = batch; bVal.textContent = batch;
-        pushAutoLog(`FPS ${fps.toFixed(0)} → batch снижен до ${batch}`);
+      if (t - autoLastFpsAction > 3000){
+        if (stepsPerFrame > 4){
+          stepsPerFrame = Math.max(4, Math.floor(stepsPerFrame * 0.75));
+          spfSlider.value = stepsPerFrame; spfVal.textContent = stepsPerFrame;
+          pushAutoLog(`FPS ${fps.toFixed(0)} < ${autoFpsThreshold} → SPF ${stepsPerFrame}`);
+          autoLastFpsAction = t;
+        } else if (batch > 8){
+          batch = Math.max(8, batch >> 1);
+          bSlider.value = batch; bVal.textContent = batch;
+          pushAutoLog(`FPS ${fps.toFixed(0)} < ${autoFpsThreshold} → batch ${batch}`);
+          autoLastFpsAction = t;
+        }
       }
     }
   } else {
@@ -1800,7 +1833,6 @@ function setAutoMode(on){
   manualCtrlArea.classList.toggle('hidden', autoMode);
   autoCtrlArea.classList.toggle('hidden', !autoMode);
 
-  /* Hide/show manual toolbar extras */
   [presetSelect, scratchBtn, pauseBtn, resetBtn, document.getElementById('tsepAuto1')]
     .forEach(el => { if (el) el.classList.toggle('hidden', autoMode); });
 
@@ -1813,7 +1845,6 @@ function setAutoMode(on){
     if (steps === 0){
       resetAutoRun('Авто-режим включён · старт стадии 1/4');
     } else {
-      /* подхватить текущую сеть */
       let closest = 0, minDiff = Infinity;
       AUTO_STAGES.forEach((st, idx) => {
         const d = Math.abs(st.h - H1);
@@ -1832,7 +1863,6 @@ function setAutoMode(on){
     }
     statusArch.textContent = `MLP ${H1}/${H2} + PE7 + Adam (AUTO)`;
   } else {
-    /* sync manual sliders to current state */
     hSlider.value = H1; hVal.textContent = `${H1}/${H2}`;
     bSlider.value = batch; bVal.textContent = batch;
     lrSlider.value = Math.log10(lr).toFixed(2); lrVal.textContent = lr.toFixed(4);
@@ -1863,6 +1893,23 @@ autoResetBtn.addEventListener('click', () => {
 });
 
 autoProbeBtn.addEventListener('click', runLRProbe);
+
+/* FPS-guard controls */
+autoFpsGuardChk.addEventListener('change', () => {
+  autoFpsGuardEnabled = autoFpsGuardChk.checked;
+  autoLowFpsCount = 0;
+  pushAutoLog(`FPS-guard: ${autoFpsGuardEnabled ? 'ВКЛ (порог ' + autoFpsThreshold + ')' : 'ВЫКЛ'}`);
+  updateAutoUI();
+});
+
+autoFpsThresh.addEventListener('input', () => {
+  let v = parseInt(autoFpsThresh.value, 10);
+  if (isNaN(v)) v = 15;
+  v = Math.max(5, Math.min(60, v));
+  autoFpsThreshold = v;
+  autoFpsThresh.value = v;
+  updateAutoUI();
+});
 
 /* ============================================================
    УПРАВЛЕНИЕ (РУЧНОЕ)
@@ -1979,7 +2026,7 @@ document.querySelectorAll('.ditem').forEach(di => {
       else if (a === 'about') openModal('О Neural Paint 95',
         'Real-time MLP 2 слоя + Fourier PE (7 полос, до 64π) + Adam.\n' +
         'Координатная регрессия (x,y)->RGB.\n\n' +
-        'Авто-режим: progressive growing, LR decay, FPS-guard, LR-зонд,\n' +
+        'Авто-режим: progressive growing, LR decay, FPS-guard (настраиваемый), LR-зонд,\n' +
         'цель по шагам и ранняя остановка.\n\n' +
         'Экспорт PNG: плавная растяжка текущего кадра до 1024×1024.\n\n' +
         'Windows 95 Edition.', 'i');
@@ -2073,6 +2120,8 @@ spfVal.textContent = stepsPerFrame;
 hVal.textContent = H1 + '/' + H2;
 statusArch.textContent = `MLP ${H1}/${H2} + PE7 + Adam`;
 autoTargetVal.textContent = autoTargetSteps.toLocaleString('ru-RU');
+autoFpsGuardChk.checked = autoFpsGuardEnabled;
+autoFpsThresh.value = autoFpsThreshold;
 updateAutoUI(0);
 requestAnimationFrame(loop);
 
